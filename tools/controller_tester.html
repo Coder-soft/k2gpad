@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kb2pad Controller Tester</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 24px; background: #11151c; color: #dbe4f0;
+    font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #8191a8; margin-bottom: 18px; }
+  .pad {
+    border: 1px solid #263244; border-radius: 10px; padding: 14px;
+    margin-bottom: 14px; background: #161c26;
+  }
+  .pad.active { border-color: #3f9cff; }
+  .pad-id { color: #9fc6ff; margin-bottom: 10px; word-break: break-all; }
+  .axes { display: grid; grid-template-columns: 74px 1fr 76px; gap: 6px 10px; align-items: center; }
+  .bar { position: relative; height: 12px; background: #0d1118; border-radius: 4px; overflow: hidden; }
+  .bar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #314055; }
+  .fill { position: absolute; top: 0; bottom: 0; background: #3f9cff; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+  .btn { padding: 2px 6px; border-radius: 4px; background: #0d1118; color: #63738a; }
+  .btn.on { background: #3f9cff; color: #08101a; }
+  #status { margin-bottom: 14px; }
+  #status .rec { color: #ff6b6b; }
+  #status .ok { color: #53d769; }
+  pre { background: #0b0f15; padding: 12px; border-radius: 8px; overflow: auto; max-height: 300px; }
+</style>
+</head>
+<body>
+<h1>kb2pad Controller Tester</h1>
+<div class="sub">Gamepad API live view. Use the buttons below or drive <code>window.tester</code> from automation.</div>
+<div id="status">waiting for a gamepad…</div>
+<div id="pads"></div>
+<div>
+  <button id="record">Start recording</button>
+  <button id="clear">Clear</button>
+</div>
+<pre id="report">No samples recorded.</pre>
+<script>
+const AXIS_NAMES = ["LX", "LY", "RX", "RY"];
+const BUTTON_NAMES = ["A","B","X","Y","LB","RB","LT","RT","Back","Start","LS","RS",
+  "D-Up","D-Down","D-Left","D-Right","Home"];
+
+const state = {
+  recording: false,
+  samples: [],
+  start: 0,
+  targetId: null,
+};
+
+function findPad() {
+  const pads = [...navigator.getGamepads()].filter(Boolean);
+  if (!pads.length) return null;
+  const known = pads.find(p => (p.id || "").toLowerCase().includes("kb2pad"));
+  return known || pads[0] || null;
+}
+
+function render() {
+  const pad = findPad();
+  const status = document.getElementById("status");
+  const container = document.getElementById("pads");
+  if (!pad) {
+    status.innerHTML = state.recording
+      ? '<span class="rec">● recording — no gamepad visible</span>'
+      : 'waiting for a gamepad…';
+    container.innerHTML = "";
+    return;
+  }
+  const rec = state.recording ? ' <span class="rec">● recording</span>' : '';
+  status.innerHTML = `<span class="ok">● connected</span> ${pad.id} (index ${pad.index}, mapping ${pad.mapping || "none"})${rec}`;
+  const axesHtml = pad.axes.map((v, i) =>
+    `<div>${AXIS_NAMES[i] ?? "A" + i}</div>
+     <div class="bar"><div class="fill" style="left:${v >= 0 ? 50 : 50 + v * 50}%;width:${Math.abs(v) * 50}%"></div></div>
+     <div class="num">${v.toFixed(3)}</div>`).join("");
+  const buttonsHtml = pad.buttons.map((b, i) =>
+    `<span class="btn ${b.pressed ? "on" : ""}">${BUTTON_NAMES[i] ?? i}${b.value > 0.01 ? " " + b.value.toFixed(2) : ""}</span>`).join("");
+  container.innerHTML = `<div class="pad active">
+    <div class="pad-id">${pad.id}</div>
+    <div class="axes">${axesHtml}</div>
+    <div class="buttons">${buttonsHtml}</div>
+  </div>`;
+}
+
+function recordFrame(ts) {
+  if (state.recording) {
+    const pad = findPad();
+    if (pad) {
+      state.samples.push({
+        t: ts,
+        id: pad.id,
+        axes: [...pad.axes],
+        buttons: pad.buttons.map(b => b.value),
+        timestamp: pad.timestamp,
+      });
+    }
+  }
+  render();
+  requestAnimationFrame(recordFrame);
+}
+
+window.tester = {
+  padInfo() {
+    return [...navigator.getGamepads()].filter(Boolean).map(p => ({
+      id: p.id, index: p.index, mapping: p.mapping,
+      axes: [...p.axes], buttons: p.buttons.map(b => b.value),
+    }));
+  },
+  startRecording() {
+    state.samples = [];
+    state.start = performance.now();
+    state.recording = true;
+    return state.start;
+  },
+  stopRecording() {
+    state.recording = false;
+    return { start: state.start, end: performance.now(), samples: state.samples.slice() };
+  },
+  clear() {
+    state.samples = [];
+    document.getElementById("report").textContent = "No samples recorded.";
+  },
+  summary(result) {
+    const s = result.samples;
+    if (!s.length) return "no samples";
+    const lines = [`samples: ${s.length}, span: ${(s[s.length - 1].t - s[0].t).toFixed(1)} ms`];
+    for (let ax = 0; ax < 4; ax++) {
+      const vals = s.map(x => x.axes[ax] ?? 0);
+      const min = Math.min(...vals), max = Math.max(...vals);
+      lines.push(`axis ${AXIS_NAMES[ax] ?? ax}: min ${min.toFixed(3)} max ${max.toFixed(3)} last ${vals[vals.length - 1].toFixed(3)}`);
+    }
+    return lines.join("\n");
+  },
+};
+
+document.getElementById("record").addEventListener("click", () => {
+  if (state.recording) {
+    const result = window.tester.stopRecording();
+    document.getElementById("report").textContent = window.tester.summary(result);
+    document.getElementById("record").textContent = "Start recording";
+  } else {
+    window.tester.startRecording();
+    document.getElementById("report").textContent = "Recording…";
+    document.getElementById("record").textContent = "Stop recording";
+  }
+});
+document.getElementById("clear").addEventListener("click", () => window.tester.clear());
+
+requestAnimationFrame(recordFrame);
+</script>
+</body>
+</html>

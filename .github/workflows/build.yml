@@ -1,0 +1,101 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Test and build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            artifact: kb2pad-linux-x86_64
+          - os: windows-latest
+            platform: windows
+            artifact: kb2pad-windows-x64
+    env:
+      VGAMEPAD_SKIP_VIGEMBUS_INSTALL: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          if [ "${{ matrix.platform }}" = "linux" ]; then
+            python -m pip install -r requirements-linux.txt pyinstaller==6.22.3
+          else
+            python -m pip install -r requirements-windows.txt pyinstaller==6.22.3
+          fi
+
+      - name: Unit tests
+        run: python -m unittest -v test_kb2pad.py
+
+      - name: Build Linux binary
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name kb2pad-linux-x86_64 \
+            --hidden-import kb2pad_linux \
+            kb2pad.py
+          ./dist/kb2pad-linux-x86_64 --version
+          mkdir -p package dist/release
+          cp dist/kb2pad-linux-x86_64 package/
+          cp README.md LICENSE package/
+          tar -C package -czf dist/release/kb2pad-linux-x86_64.tar.gz .
+          (cd dist/release && sha256sum kb2pad-linux-x86_64.tar.gz > kb2pad-linux-x86_64.tar.gz.sha256)
+
+      - name: Build Windows executable
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name kb2pad-windows-x64 \
+            --hidden-import kb2pad_win \
+            --collect-all vgamepad \
+            kb2pad.py
+          ./dist/kb2pad-windows-x64.exe --version
+          mkdir -p package dist/release
+          cp dist/kb2pad-windows-x64.exe package/
+          cp README.md LICENSE package/
+          MSI=$(python -c "import pathlib, vgamepad; print(pathlib.Path(vgamepad.__file__).parent / 'win' / 'vigem' / 'install' / 'x64' / 'ViGEmBusSetup_x64.msi')")
+          cp "$MSI" package/
+          powershell -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath dist/release/kb2pad-windows-x64.zip -Force"
+          (cd dist/release && sha256sum kb2pad-windows-x64.zip > kb2pad-windows-x64.zip.sha256)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/release/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
