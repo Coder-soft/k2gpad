@@ -67,15 +67,16 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --onefile \
             --name kb2pad-windows-x64 \
+            --additional-hooks-dir hooks \
             --hidden-import kb2pad_win \
-            --collect-all vgamepad \
+            --hidden-import vgamepad.win.virtual_gamepad \
+            --hidden-import vgamepad.win.vigem_client \
             kb2pad.py
           ./dist/kb2pad-windows-x64.exe --version
           mkdir -p package dist/release
           cp dist/kb2pad-windows-x64.exe package/
           cp README.md LICENSE package/
-          MSI=$(python -c "import pathlib, vgamepad; print(pathlib.Path(vgamepad.__file__).parent / 'win' / 'vigem' / 'install' / 'x64' / 'ViGEmBusSetup_x64.msi')")
-          cp "$MSI" package/
+          python -c "import importlib.util, pathlib, shutil; root = pathlib.Path(next(iter(importlib.util.find_spec('vgamepad').submodule_search_locations))); shutil.copyfile(root / 'win' / 'vigem' / 'install' / 'x64' / 'ViGEmBusSetup_x64.msi', 'package' / 'ViGEmBusSetup_x64.msi')"
           powershell -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath dist/release/kb2pad-windows-x64.zip -Force"
           (cd dist/release && sha256sum kb2pad-windows-x64.zip > kb2pad-windows-x64.zip.sha256)
 

@@ -180,9 +180,16 @@ class WindowsPad:
         if vg_module is None:
             try:
                 import vgamepad as vg_module
-            except Exception as ex:
+            except ModuleNotFoundError as ex:
                 raise RuntimeError(
                     "The vgamepad package is missing. Reinstall kb2pad or run: pip install vgamepad"
+                ) from ex
+            except Exception as ex:
+                raise RuntimeError(
+                    "Cannot connect to ViGEmBus. Install the ViGEmBus driver "
+                    "(run the bundled ViGEmBusSetup_x64.msi, or get it from "
+                    "https://github.com/nefarius/ViGEmBus/releases), then retry. "
+                    f"Details: {ex}"
                 ) from ex
         self.vg = vg_module
         try:
