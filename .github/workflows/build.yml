@@ -76,7 +76,14 @@ jobs:
           mkdir -p package dist/release
           cp dist/kb2pad-windows-x64.exe package/
           cp README.md LICENSE package/
-          python -c "import importlib.util, pathlib, shutil; root = pathlib.Path(next(iter(importlib.util.find_spec('vgamepad').submodule_search_locations))); shutil.copyfile(root / 'win' / 'vigem' / 'install' / 'x64' / 'ViGEmBusSetup_x64.msi', 'package' / 'ViGEmBusSetup_x64.msi')"
+          ./dist/kb2pad-windows-x64.exe --list
+          python - <<'PY'
+          import importlib.util, os, shutil
+          root = list(importlib.util.find_spec("vgamepad").submodule_search_locations)[0]
+          msi = os.path.join(root, "win", "vigem", "install", "x64", "ViGEmBusSetup_x64.msi")
+          print("bundling", msi)
+          shutil.copyfile(msi, os.path.join("package", "ViGEmBusSetup_x64.msi"))
+          PY
           powershell -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath dist/release/kb2pad-windows-x64.zip -Force"
           (cd dist/release && sha256sum kb2pad-windows-x64.zip > kb2pad-windows-x64.zip.sha256)
 
