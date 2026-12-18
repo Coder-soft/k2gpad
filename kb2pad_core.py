@@ -91,7 +91,7 @@ class Codes:
 
 
 e = Codes
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PAD_NAME = "kb2pad virtual Xbox 360 pad"
 CHORD_MODS = {e.KEY_LEFTCTRL, e.KEY_LEFTALT, e.KEY_LEFTSHIFT}
 CHORD_KEY = e.KEY_K
@@ -180,16 +180,27 @@ class Engine:
         self.last_tick = time.monotonic()
         self.reset()
 
+    # Right-stick pulse timing (seconds).  A short/isolated move must stay
+    # nonzero long enough for a 30-60 Hz game loop to sample it, while a
+    # sustained stream uses the smoothing window (look_drain).  Saturated
+    # flicks are capped to a short drain instead of queueing a long tail.
+    GUARD = 0.040           # min active time from burst start (~1 frame @30Hz, 2 @60Hz)
+    DENSE_GAP = 0.025       # reports closer than this form a sustained stream
+    RESET_GAP = 0.150       # silence longer than this starts a new gesture
+    H_MAX_SPARSE = 0.100    # longest window for sparse low-rate reports
+    H_CAP = 0.0167          # max saturated flick drain (~1 frame @60Hz)
+
     def reset(self):
         self.held = set()
         self.press_t = {}
         # Mouse counts not yet delivered to the stick, in counts (signed).
         # A report adds its counts and triggers an immediate velocity update;
-        # all pending counts are spread over a fixed smoothing window
-        # (look_drain, 25 ms).  Re-spreading the remainder at every report
-        # makes a steady stream settle at its true average rate, so the
-        # emitted stick is flat rather than pulsing once per report, and the
-        # time integral is still exactly the counts the mouse sent.
+        # pending counts are spread over a hold window.  Re-spreading the
+        # remainder at every report makes a steady stream settle at its true
+        # average rate (flat stick at any report rate) and preserves the time
+        # integral.  The hold is widened to GUARD for short/isolated bursts so
+        # small flicks cannot fall between game frames, and bounded on
+        # saturation so a fast flick stops cleanly instead of coasting.
         self.px = 0.0
         self.py = 0.0
         self.vx = self.vy = 0.0
@@ -200,10 +211,27 @@ class Engine:
         self.wq = collections.deque()
         self.w_out = None
         self.w_until = 0.0
+        self.last_report_t = None
+        self.burst_start = None
+        self.burst_mode = None
+        self._gap = None
         self.pad.neutral()
 
     def mouse(self, dx, dy, now):
         """Record one mouse report (displacement and arrival time)."""
+        gap = None if self.last_report_t is None else max(0.0, now - self.last_report_t)
+        self._gap = gap
+        self.last_report_t = now
+        if gap is None or gap > self.RESET_GAP:
+            self.burst_start = now
+            self.burst_mode = "isolated"
+        elif gap <= self.DENSE_GAP:
+            if self.burst_start is None:
+                self.burst_start = now
+            self.burst_mode = "dense"
+        else:
+            self.burst_start = now
+            self.burst_mode = "sparse"
         self.px += dx
         self.py += dy
         self.pending = True
@@ -219,20 +247,52 @@ class Engine:
             cands.append(self.stop_at)
         return min(cands) if cands else None
 
+    def _hold_window(self, now):
+        """Return (hold, guard_left) for the current mouse burst."""
+        if self.burst_mode == "sparse":
+            gap = self._gap if self._gap is not None else 0.0
+            base = max(self.GUARD, min(gap, self.H_MAX_SPARSE))
+        elif self.burst_mode == "dense":
+            base = max(getattr(self.a, "look_drain", 0.025), 1e-4)
+        else:
+            base = self.GUARD
+        age = 0.0 if self.burst_start is None else max(0.0, now - self.burst_start)
+        guard_left = max(0.0, self.GUARD - age)
+        return max(base, guard_left), guard_left
+
     def _set_velocity(self, now):
         a = self.a
         full = a.full_speed / a.sens
-        # Spread all pending counts over a fixed window.  Because each report
+        # Spread all pending counts over the hold window.  Because each report
         # re-spreads the still-pending remainder over the same window, a steady
         # stream settles at exactly its true average rate (flat stick signal at
-        # any report rate), instead of pulsing once per report.
-        hold = max(getattr(a, "look_drain", 0.025), 1e-4)
+        # any report rate), instead of pulsing once per report.  For a burst
+        # younger than GUARD the window reaches to burst_start + GUARD so an
+        # isolated tiny move or small fast flick still spans a game frame at
+        # 30-60 Hz.
+        hold, guard_left = self._hold_window(now)
         vx = self.px / (hold * full)
         vy = self.py / (hold * full)
         m = math.hypot(vx, vy)
         if m > 1.0:
-            vx, vy = vx / m, vy / m
-        self.vx, self.vy = vx, vy
+            # The stick is already at full deflection.  Keep only a bounded
+            # amount of pending displacement (one frame at 60 Hz, extended to
+            # the short guard window for tiny bursts) and drop the overflow:
+            # queueing it would make the camera keep turning long after the
+            # mouse stopped.
+            cap = max(self.H_CAP, guard_left) * full
+            pm = math.hypot(self.px, self.py)
+            if pm > cap:
+                s = cap / pm
+                self.px *= s
+                self.py *= s
+                pm = cap
+            if pm > 1e-15:
+                self.vx, self.vy = self.px / pm, self.py / pm
+            else:
+                self.vx = self.vy = 0.0
+        else:
+            self.vx, self.vy = vx, vy
         self._set_deadline(now)
 
     def _set_deadline(self, now):
@@ -324,14 +384,16 @@ class Engine:
         lx, ly = shape(self.lx, self.ly, a.ls_dead, 1.0)
 
         full = a.full_speed / a.sens
-        # ---- right stick: exact mouse displacement, no controller shaping ---
+        # ---- right stick: mouse displacement, no controller shaping --------
         # Each mouse report adds counts to signed buckets (px,py) and forces a
         # velocity update at its own timestamp (via next_deadline), not on the
         # fixed 250 Hz tick grid.  Velocity is pending_counts / hold_time, so a
         # steady stream integrates to exactly the counts received, and between
         # reports velocity stays constant instead of sawtoothing every tick.
-        # A deadline stops the stick at the instant the bucket reaches zero, so
-        # there is no coasting tail after the mouse stops.
+        # A deadline stops the stick at the instant the bucket reaches zero.
+        # Sub-frame bursts are held to GUARD for reliable game sampling; when
+        # the stick saturates, excess counts beyond H_CAP are dropped instead
+        # of queuing a long coasting tail after the mouse stops.
         eff_dt = dt
         if self.stop_at is not None and (self.vx or self.vy):
             if self.stop_at < now - 1e-12:

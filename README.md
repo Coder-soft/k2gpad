@@ -5,9 +5,11 @@ Built for Roblox (Sober on Linux, the native Windows client on Windows), but
 it works with any SDL/evdev/XInput game.
 
 - **WASD** -> left stick (normalized diagonals, last-key-wins, short ramp)
-- **Mouse** -> right stick, pure 1:1 look: total turn equals total mouse
-  displacement at any speed. No deadzone, curve, acceleration, or coasting;
-  stops as soon as the counts drain.
+- **Mouse** -> right stick, linear 1:1 look at normal speeds: no deadzone,
+  curve, acceleration, or coasting. Short/isolated flicks are held for at
+  least 40 ms so 30-60 Hz games reliably sample them, and a flick that
+  saturates max stick speed drops the excess instead of queueing a long tail
+  (so the camera still stops promptly).
 - **Buttons** are emitted immediately:
   - `Space` A, `F`/`C` B, `E`/`R` X, `Q` Y
   - `1` LB, `2` RB, `LeftShift` left-stick click
@@ -113,4 +115,4 @@ python -m unittest -v test_kb2pad.py
 
 On Linux, `tools/browser_loop.mjs` drives an end-to-end loop (virtual mouse ->
 kb2pad -> uinput pad -> real browser Gamepad API tester) and asserts that
-steady, jittered, flick, and micro mouse motion stay smooth and exact.
+steady, jittered, flick, and micro mouse motion stay smooth and responsive.

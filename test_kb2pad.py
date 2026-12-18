@@ -213,17 +213,58 @@ class RightStickMouseLookTest(unittest.TestCase):
 
     def test_far_quick_move_not_over_rotated_by_game_curve(self):
         # Without inverting the exponential curve, a far move turns much more
-        # per count than a slow one ("moves more than I moved").
+        # per count than a slow one ("moves more than I moved").  Use a fast
+        # move below the stick's max turn rate so saturation capping does not
+        # interfere with the curve check.
         _, _, slow, _ = run_phased(spread(40, 0.20), 1.0)
-        _, _, far, _ = run_phased(spread(800, 0.04), 1.0)
-        self.assertClose(far / 800, slow / 40, 0.08)
-        self.assertClose(far, expected(800), 0.05)
+        _, _, far, _ = run_phased(spread(400, 0.04), 1.0)
+        self.assertClose(far / 400, slow / 40, 0.08)
+        self.assertClose(far, expected(400), 0.05)
 
     def test_far_move_does_not_trickle_after_stop(self):
         ev = spread(800, 0.04)
         _, _, at, _, _ = run(ev, 0.04 + 4 / 60.0)
         _, _, fin, _, _ = run(ev, 1.0)
         self.assertClose(at, fin, 0.05)
+
+    def test_isolated_tiny_move_registers_at_all_frame_phases(self):
+        # A sub-frame mouse pulse must survive arbitrary 30 and 60 Hz frame
+        # phases (it stays active at least one full 30 Hz frame).
+        want = expected(8)
+        for game_hz in (60.0, 30.0):
+            for i in range(12):
+                phase = i / game_hz / 12.0
+                _, _, gx, _, _ = run([(0.0, 8, 0)], 0.40,
+                                     game_hz=game_hz, phase=phase)
+                self.assertGreater(
+                    gx, 0.5 * want,
+                    f"tiny move lost at {game_hz:g}Hz phase {phase:.4f}: got {gx}")
+
+    def test_small_fast_flick_registers_at_30hz_every_phase(self):
+        # Two 1 kHz reports, 10 counts total over 2 ms: smaller than a 30 Hz
+        # frame, but the guard pulse keeps it visible to the game loop.
+        ev = [(0.0, 5, 0), (0.001, 5, 0)]
+        want = expected(10)
+        for i in range(12):
+            phase = i / 30.0 / 12.0
+            _, _, gx, _, _ = run(ev, 0.40, game_hz=30.0, phase=phase)
+            self.assertGreater(
+                gx, 0.5 * want,
+                f"small fast flick lost at phase {phase:.4f}: got {gx}")
+
+    def test_saturated_fast_flick_stops_promptly(self):
+        # Saturation must not queue a long tail after the mouse stops.  The
+        # excess over the stick's max turn rate is dropped, not coasted out.
+        for ev, sens in ((spread(800, 0.04), 1.0),
+                         (spread(1500, 0.05, report_hz=1000.0), 1.5)):
+            last = max(t for t, _, _ in ev)
+            sx, _, _, _, samples = run(ev, 0.50, game_hz=240.0, sens=sens)
+            self.assertLessEqual(sx, expected(sum(e[1] for e in ev)),
+                                 "saturated flick must not overshoot")
+            self.assertGreater(sx, 0.25 * expected(sum(e[1] for e in ev)))
+            late = [(t, rx, ry) for t, rx, ry in samples
+                    if t > last + 0.025 and (rx or ry)]
+            self.assertFalse(late, f"saturated flick kept moving after stop: {late[:4]}")
 
     def test_steady_125hz_motion_is_flat_at_60hz(self):
         # An exponential-per-tick pump pulsed at the 125 Hz report rate, which

@@ -7,9 +7,10 @@ Windows: global input hooks + ViGEmBus virtual Xbox 360 pad (install the
          bundled ViGEmBus driver if it is not already present).
 
   WASD  -> left stick (normalized diagonals, last-key-wins, short ramp)
-  Mouse -> right stick (pure 1:1 look: total turn == total mouse
-           displacement at any speed, no deadzone/curve/acceleration and no
-           coasting after the mouse stops; see Engine.tick)
+  Mouse -> right stick (linear 1:1 look for normal speeds, no deadzone or
+           curve inversion error and no coasting after stop; tiny flicks are
+           held long enough for the game to sample, and excess displacement on
+           a saturated flick is dropped rather than queued; see Engine.tick)
   Buttons are emitted the instant the event arrives.
 
 Escape hatches while captured:
@@ -61,10 +62,11 @@ def build_parser():
                     help="the game's right-stick exponential curvature to invert so far "
                          "moves don't turn more per count (Roblox: 2; 0 = linear)")
     ap.add_argument("--look-drain-ms", type=float, default=25.0, metavar="MS",
-                    help="smoothing window over which each mouse report's counts are "
-                         "spread; velocity stays flat between reports and stops as soon "
-                         "as the counts drain (default 25). Mouse look has no "
-                         "deadzone/curve/accel.")
+                    help="smoothing window for sustained mouse motion; velocity stays "
+                         "flat between reports and stops when the counts drain. Tiny "
+                         "or short flicks are held at least 40 ms so 30/60 Hz games "
+                         "sample them; excess counts on a saturated flick are capped "
+                         "so the camera stops promptly (default 25).")
     ap.add_argument("--ls-dead", type=float, default=0.10,
                     help="left-stick (WASD movement) deadzone; camera look has none")
     ap.add_argument("--attack", type=float, default=0.020)
